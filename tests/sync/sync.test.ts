@@ -163,4 +163,39 @@ describe.skipIf(!TEST_DATABASE_URL)("P2.9 hub and cloud sync (integration, two P
       await fresh.pool.end();
     }
   });
+
+  it("PMS-50: a wiped and re-seeded demo hub (new ids, same web name) re-enrolls cleanly once the stale cloud copy is discarded", async () => {
+    const wiped = await freshTestDb(await siblingTestDbUrl("hub3"));
+    const saved = process.env.CLOUD_ALLOW_DISCARD;
+    try {
+      const q = await makeProperty(wiped.db, { slug: "sync-inn" });
+      const t = await createRoomType(wiped.db, q.ctx.ADMIN, { code: "DLX", name: "Deluxe", kind: "PRIVATE", maxGuests: 2, baseRate: "3200" });
+      await createRoomRange(wiped.db, q.ctx.ADMIN, { roomTypeId: t.id, from: 101, to: 103 });
+      const tr = directTransport(cloud.db);
+      const enroll = (discardCloudCopy: boolean) => enrollThisHub(wiped.db, tr, { cloudUrl: "x", enrollKey: KEY, hubName: "Reset hub", replace: true, discardCloudCopy });
+
+      // A production cloud refuses to discard anything.
+      delete process.env.CLOUD_ALLOW_DISCARD;
+      await expect(enroll(true)).rejects.toThrow(/does not allow/);
+
+      // Without discarding, the cloud rejects the re-seeded rows: this is what UAT saw.
+      await enroll(false);
+      expect((await syncOnce(wiped.db, tr)).rejected).toBeGreaterThan(0);
+
+      // A staging cloud drops the old copy; the new hub's snapshot then applies with no issues.
+      process.env.CLOUD_ALLOW_DISCARD = "1";
+      await enroll(true);
+      const r = await syncOnce(wiped.db, tr);
+      expect(r.ok).toBe(true);
+      expect(r.rejected).toBe(0);
+      expect(await dump(cloud.db, q.org.id, q.prop.id)).toEqual(await dump(wiped.db, q.org.id, q.prop.id));
+      const old = await cloud.db.execute(sql`select count(*)::int as n from organizations where id = ${p.org.id}`);
+      expect((old.rows[0] as { n: number }).n).toBe(0);
+      expect((await cloud.db.select().from(hubs).where(isNull(hubs.retiredAt))).map((h) => h.propertyId)).toEqual([q.prop.id]);
+    } finally {
+      if (saved === undefined) delete process.env.CLOUD_ALLOW_DISCARD;
+      else process.env.CLOUD_ALLOW_DISCARD = saved;
+      await wiped.pool.end();
+    }
+  });
 });

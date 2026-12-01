@@ -51,12 +51,12 @@ export async function getSyncState(db: Db) {
  * Enroll this hub with Sentire Cloud, then queue a full snapshot of the property so the cloud
  * mirror starts complete. Run by an Admin from the sync screen (or on boot for staging).
  */
-export async function enrollThisHub(db: Db, t: Transport, input: { cloudUrl: string; enrollKey: string; hubName: string; propertyId?: string; replace?: boolean }) {
+export async function enrollThisHub(db: Db, t: Transport, input: { cloudUrl: string; enrollKey: string; hubName: string; propertyId?: string; replace?: boolean; discardCloudCopy?: boolean }) {
   const [prop] = input.propertyId
     ? await db.select().from(properties).where(eq(properties.id, input.propertyId)).limit(1)
     : await db.select().from(properties).limit(1);
   if (!prop) throw new ValidationError("Set up the property first.");
-  const res = await t.enroll({ enrollKey: input.enrollKey, hubName: input.hubName, organizationId: prop.organizationId, propertyId: prop.id, propertySlug: prop.slug, appVersion: APP_VERSION, replace: input.replace });
+  const res = await t.enroll({ enrollKey: input.enrollKey, hubName: input.hubName, organizationId: prop.organizationId, propertyId: prop.id, propertySlug: prop.slug, appVersion: APP_VERSION, replace: input.replace, discardCloudCopy: input.discardCloudCopy });
   await db.transaction(async (tx) => {
     await tx.delete(syncState);
     await tx.insert(syncState).values({ id: newId(), hubId: res.hubId, hubToken: res.hubToken, cloudUrl: input.cloudUrl, organizationId: prop.organizationId, propertyId: prop.id, enrolledAt: new Date() });

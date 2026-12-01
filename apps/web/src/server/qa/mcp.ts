@@ -9,6 +9,9 @@ import { resolveTenant } from "../iam/tenant";
 import { OPERATIONS } from "./operations";
 import { SCENARIOS } from "./scenarios";
 import "./register-all";
+// The demo stays step registers itself on import; the reset must load it too, not only the boot path (PMS-50).
+import "../demo";
+import { autoEnroll } from "../sync/loop";
 
 /**
  * PMS Staging QA connector (P0.9). A minimal MCP server (JSON-RPC over HTTP) that lets a UAT
@@ -82,7 +85,10 @@ async function callTool(name: string, args: Record<string, unknown>): Promise<un
       const tables = (await db.execute(sql`select tablename from pg_tables where schemaname = 'public'`)).rows.map((r) => `"${(r as { tablename: string }).tablename}"`);
       if (tables.length) await db.execute(sql.raw(`TRUNCATE ${tables.join(", ")} RESTART IDENTITY CASCADE`));
       await seedDemo(db);
-      return { reset: true, tables: tables.length };
+      // Re-enroll now (asking the cloud to drop its stale copy of the demo property) instead of waiting for the sync loop.
+      const reenrolled = pmsMode() === "hub" ? await autoEnroll() : false;
+      const [{ n } = { n: 0 }] = (await db.execute(sql`select count(*)::int as n from reservations`)).rows as { n: number }[];
+      return { reset: true, tables: tables.length, demoReservations: n, reenrolledWithCloud: reenrolled };
     }
     case "seed_scenario": {
       const n = String(args.name ?? "");

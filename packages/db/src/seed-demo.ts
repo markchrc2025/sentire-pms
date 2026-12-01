@@ -18,7 +18,7 @@ type Step = (db: Db, ctx: { organizationId: string; propertyId: string }) => Pro
 const extraSteps: Step[] = [];
 /** Later phases register their demo data here (rooms, rates, guests, reservations). Each step must be idempotent. */
 export function registerDemoStep(step: Step) {
-  extraSteps.push(step);
+  if (!extraSteps.includes(step)) extraSteps.push(step);
 }
 
 /**

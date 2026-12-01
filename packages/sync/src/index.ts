@@ -28,6 +28,11 @@ export interface EnrollRequest {
   appVersion: string;
   /** Replace the property's current hub (new PC, reinstall). */
   replace?: boolean;
+  /**
+   * Staging only: a demo hub whose data was wiped and re-seeded (new ids, same web name) asks the
+   * cloud to drop the old copy of the property. The cloud refuses unless CLOUD_ALLOW_DISCARD=1.
+   */
+  discardCloudCopy?: boolean;
 }
 
 export interface EnrollResponse {

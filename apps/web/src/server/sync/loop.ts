@@ -38,14 +38,18 @@ export function startSyncLoop() {
   setTimeout(tick, 3_000);
 }
 
-/** Staging convenience: enroll on boot when CLOUD_SYNC_URL and CLOUD_ENROLL_KEY are set. */
-async function autoEnroll(): Promise<boolean> {
+/**
+ * Staging convenience: enroll on boot when CLOUD_SYNC_URL and CLOUD_ENROLL_KEY are set. A demo hub
+ * (PMS_SEED_DEMO=1) also asks the cloud to drop a stale copy of the demo property left from before
+ * a reset (PMS-50); the cloud only agrees when CLOUD_ALLOW_DISCARD=1.
+ */
+export async function autoEnroll(): Promise<boolean> {
   const url = process.env.CLOUD_SYNC_URL;
   const key = process.env.CLOUD_ENROLL_KEY;
   if (!url || !key) return false;
   try {
     const db = getDb();
-    const id = await enrollThisHub(db, httpTransport(url), { cloudUrl: url, enrollKey: key, hubName: process.env.HUB_NAME ?? "Hub", replace: true });
+    const id = await enrollThisHub(db, httpTransport(url), { cloudUrl: url, enrollKey: key, hubName: process.env.HUB_NAME ?? "Hub", replace: true, discardCloudCopy: process.env.PMS_SEED_DEMO === "1" });
     console.log(`[sync] enrolled as hub ${id}`);
     return true;
   } catch (e) {
