@@ -30,9 +30,14 @@ describe.skipIf(!TEST_DATABASE_URL)("QA connector (integration, Postgres)", () =
     const r = (await mcp.handleRpc({ jsonrpc: "2.0", id: 1, method: "tools/list" })) as { result: { tools: { name: string }[] } };
     expect(r.result.tools.map((t) => t.name)).toContain("run_operation");
     expect((await call("reset_staging", { confirm: "no" })).err).toBe(true);
-    expect((await call("reset_staging", { confirm: "RESET" })).body.reset).toBe(true);
+    const reset = await call("reset_staging", { confirm: "RESET" });
+    expect(reset.body.reset).toBe(true);
+    // PMS-50: the 10 demo stays come back with the reset, not only at boot.
+    expect(reset.body.demoReservations).toBe(10);
     const st = await call("staging_status", {});
     expect(st.body.property.slug).toBe("bahay-kubo-marikina");
+    // A second reset gives the same demo data again.
+    expect((await call("reset_staging", { confirm: "RESET" })).body.demoReservations).toBe(10);
   });
 
   it("runs operations with the app's own permission checks", async () => {

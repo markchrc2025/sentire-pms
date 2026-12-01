@@ -34,6 +34,7 @@ export async function enrollHub(db: Db, reqIn: EnrollRequest, enrollKey = proces
     req = { ...req, organizationId: p.org, propertyId: p.id };
   }
   if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(req.organizationId) || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(req.propertyId)) throw new SyncRequestError("Bad ids.");
+  if (req.discardCloudCopy) await discardStaleCopy(db, req);
   return db.transaction(async (tx) => {
     const active = await tx.select().from(hubs).where(and(eq(hubs.propertyId, req.propertyId), isNull(hubs.retiredAt))).for("update");
     if (active.some((h) => h.organizationId !== req.organizationId)) throw new SyncAuthError("This property belongs to another organization.");
@@ -43,6 +44,55 @@ export async function enrollHub(db: Db, reqIn: EnrollRequest, enrollKey = proces
     const [hub] = await tx.insert(hubs).values({ organizationId: req.organizationId, propertyId: req.propertyId, name: String(req.hubName ?? "Hub").slice(0, 100), tokenHash: sha(token), appVersion: req.appVersion?.slice(0, 40) }).returning();
     return { hubId: hub!.id, hubToken: token };
   });
+}
+
+/**
+ * Staging only (CLOUD_ALLOW_DISCARD=1): delete the cloud's copy of an organization that owns a
+ * property with the enrolling hub's web name but other ids. That copy is left over from before
+ * the demo hub was wiped and re-seeded; keeping it makes the cloud reject every row the new hub
+ * sends (same web name, same staff emails). Production clouds never set the flag.
+ */
+async function discardStaleCopy(db: Db, req: EnrollRequest) {
+  if (process.env.CLOUD_ALLOW_DISCARD !== "1") throw new SyncRequestError("This Sentire Cloud does not allow discarding a property's copy.");
+  const stale = await db.select({ id: properties.id, org: properties.organizationId }).from(properties).where(eq(properties.slug, req.propertySlug));
+  const orgs = [...new Set(stale.filter((p) => p.id !== req.propertyId).map((p) => p.org))];
+  if (orgs.includes(req.organizationId)) throw new SyncRequestError("The old copy belongs to the same organization; restore it instead of discarding it.");
+  if (!orgs.length) return;
+  const order = await tenantTablesChildFirst(db);
+  await db.transaction(async (tx) => {
+    for (const org of orgs) {
+      await tx.execute(sql`delete from sessions where user_id in (select id from users where organization_id = ${org})`);
+      for (const t of order) await tx.execute(sql`delete from ${sql.identifier(t)} where organization_id = ${org}`);
+      await tx.execute(sql`delete from organizations where id = ${org}`);
+    }
+  });
+}
+
+/** Every table with an organization_id column, ordered so that rows referencing others are deleted first. */
+async function tenantTablesChildFirst(db: Db): Promise<string[]> {
+  // Guarded append-only tables (audit log, outbox, later folio and invoices) keep their rows: the database refuses deletes there, and the history should stay.
+  const tables = (
+    await db.execute(sql`
+      select c.table_name as t from information_schema.columns c
+      where c.table_schema = 'public' and c.column_name = 'organization_id'
+        and not exists (
+          select 1 from pg_trigger tg join pg_proc pr on pr.oid = tg.tgfoid
+          where tg.tgrelid = ('public.' || quote_ident(c.table_name))::regclass and not tg.tgisinternal and pr.proname like 'pms\\_%'
+        )`)
+  ).rows.map((r) => (r as { t: string }).t);
+  const edges = (await db.execute(sql`select c.conrelid::regclass::text as child, c.confrelid::regclass::text as parent from pg_constraint c where c.contype = 'f'`)).rows as { child: string; parent: string }[];
+  const set = new Set(tables);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  // Depth-first: a table is placed after every table that references it.
+  const visit = (t: string) => {
+    if (seen.has(t)) return;
+    seen.add(t);
+    for (const e of edges) if (e.parent === t && e.child !== t && set.has(e.child)) visit(e.child);
+    out.push(t);
+  };
+  for (const t of tables.sort()) visit(t);
+  return out;
 }
 
 /** The hub behind a bearer token, or SyncAuthError. Retired hubs are refused. */
